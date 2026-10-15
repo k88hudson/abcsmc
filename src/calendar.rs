@@ -19,6 +19,7 @@ use crate::observer::push_str;
 /// [`Distance::calendar`]: crate::Distance::calendar
 /// [`CalibrationModel::calendar`]: crate::CalibrationModel::calendar
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Calendar {
     start: String,
     step_days: u32,

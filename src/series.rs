@@ -11,6 +11,7 @@
 /// [`CalibrationModel::trajectory`]: crate::CalibrationModel::trajectory
 /// [`Distance::observed`]: crate::Distance::observed
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Series {
     pub name: Option<String>,
     pub values: Vec<f64>,

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::{Params, RunLog, Value};
+use crate::{Calendar, Params, RunLog, Series, Value};
 
 /// The posterior's file name, beside the run log.
 pub const POSTERIOR_FILE: &str = "posterior.json";
@@ -50,6 +50,13 @@ pub struct Posterior {
     /// The model's view of the particles, when the model gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<Documents>,
+    /// The observed series the run was fitted to, as the log has them, so
+    /// a consumer can set the particles' runs against the data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed: Vec<Series>,
+    /// The dates of the series' indices, when the run gave them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<Calendar>,
 }
 
 /// The particles as values in a model's parameter document.
@@ -87,6 +94,8 @@ impl Posterior {
             distances: last.particles.iter().map(|p| p.distance).collect(),
             seeds: last.particles.iter().map(|p| p.seed).collect(),
             document: None,
+            observed: log.observed.clone(),
+            calendar: log.calendar.clone(),
         })
     }
 
@@ -251,6 +260,32 @@ fn leaves(document: &Json) -> HashMap<String, f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_observed_series_and_calendar_are_written_when_the_run_has_them() {
+        let mut posterior = Posterior {
+            run: "r".into(),
+            generation: 0,
+            tolerance: 1.0,
+            params: vec!["a".into()],
+            real: vec![true],
+            draws: vec![vec![1.0]],
+            weights: vec![1.0],
+            distances: vec![0.5],
+            seeds: vec![7],
+            document: None,
+            observed: Vec::new(),
+            calendar: None,
+        };
+        let json = serde_json::to_string(&posterior).unwrap();
+        assert!(!json.contains("observed") && !json.contains("calendar"));
+        posterior.observed = vec![Series::named("cases", vec![1.0, 2.0])];
+        posterior.calendar = Some(Calendar::daily("2026-05-14").unwrap());
+        let json = serde_json::to_string(&posterior).unwrap();
+        assert!(json.contains(r#""observed":[{"name":"cases","values":[1.0,2.0]}]"#));
+        assert!(json.contains(r#""calendar":{"start":"2026-05-14","step_days":1}"#));
+        assert_eq!(serde_json::from_str::<Posterior>(&json).unwrap(), posterior);
+    }
 
     #[test]
     fn documents_differ_at_paths_named_by_key_index_or_name() {
