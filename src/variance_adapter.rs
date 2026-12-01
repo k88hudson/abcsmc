@@ -46,42 +46,81 @@ impl VarianceAdapter for AdaptIdentityVariance {
     fn adapt(&self, _population: &[Params], _kernel: &mut dyn PerturbationKernel) {}
 }
 
-/// `std_dev = sqrt(2 * var)`, population variance.
+/// `std_dev = sqrt(2 * var)`, population variance. Keeps the previous scale if
+/// the population has zero variance.
 pub struct AdaptNormalVariance;
 
 impl VarianceAdapter for AdaptNormalVariance {
     fn adapt(&self, population: &[Params], kernel: &mut dyn PerturbationKernel) {
         if let Some(kernel) = find_kernels::<NormalKernel>(kernel).pop() {
-            kernel.std_dev = (2.0 * variance(&column(population, kernel.param))).sqrt();
+            let std_dev = (2.0 * variance(&column(population, kernel.param))).sqrt();
+            if std_dev.is_finite() && std_dev > 0.0 {
+                kernel.std_dev = std_dev;
+            }
         }
     }
 }
 
-/// `width = 2 * sqrt(2 * var)`, population variance.
+/// `width = 2 * sqrt(2 * var)`, population variance. Keeps the previous width
+/// if the population has zero variance.
 pub struct AdaptUniformVariance;
 
 impl VarianceAdapter for AdaptUniformVariance {
     fn adapt(&self, population: &[Params], kernel: &mut dyn PerturbationKernel) {
         if let Some(kernel) = find_kernels::<UniformKernel>(kernel).pop() {
-            kernel.width = 2.0 * (2.0 * variance(&column(population, kernel.param))).sqrt();
+            let width = 2.0 * (2.0 * variance(&column(population, kernel.param))).sqrt();
+            if width.is_finite() && width > 0.0 {
+                kernel.width = width;
+            }
         }
     }
 }
 
-/// `cov = 2 * sample covariance`.
+/// `cov = 2 * sample covariance`, adding small diagonal jitter if the matrix is
+/// singular or rank-deficient.
 pub struct AdaptMultivariateNormalVariance;
 
 impl VarianceAdapter for AdaptMultivariateNormalVariance {
     fn adapt(&self, population: &[Params], kernel: &mut dyn PerturbationKernel) {
-        if let Some(kernel) = find_kernels::<MultivariateNormalKernel>(kernel).pop() {
-            let columns: Vec<Vec<f64>> = kernel
-                .params
-                .iter()
-                .map(|&param| column(population, param))
-                .collect();
-            let mut cov = sample_covariance(&columns);
-            cov.iter_mut().flatten().for_each(|c| *c *= 2.0);
-            kernel.set_covariance(cov);
+        let Some(kernel) = find_kernels::<MultivariateNormalKernel>(kernel).pop() else {
+            return;
+        };
+        let d = kernel.params.len();
+        if population.len() < 2 {
+            if !kernel.has_covariance() {
+                kernel.set_covariance(identity(d));
+            }
+            return;
+        }
+        let columns: Vec<Vec<f64>> = kernel
+            .params
+            .iter()
+            .map(|&param| column(population, param))
+            .collect();
+        let mut cov = sample_covariance(&columns);
+        cov.iter_mut().flatten().for_each(|c| *c *= 2.0);
+        if kernel.try_set_covariance(&cov) {
+            return;
+        }
+        let mean_diag = (0..d).map(|i| cov[i][i].abs()).sum::<f64>() / d.max(1) as f64;
+        let scale = if mean_diag.is_finite() && mean_diag > 0.0 {
+            mean_diag
+        } else {
+            1.0
+        };
+        let mut jitter = 1e-9 * scale;
+        for _ in 0..16 {
+            let mut regularized = cov.clone();
+            for (i, row) in regularized.iter_mut().enumerate() {
+                row[i] += jitter;
+            }
+            if kernel.try_set_covariance(&regularized) {
+                return;
+            }
+            jitter *= 10.0;
+        }
+        if !kernel.has_covariance() {
+            kernel.set_covariance(identity(d));
         }
     }
 }
@@ -132,6 +171,14 @@ fn mean(x: &[f64]) -> f64 {
 fn variance(x: &[f64]) -> f64 {
     let m = mean(x);
     x.iter().map(|v| (v - m).powi(2)).sum::<f64>() / x.len() as f64
+}
+
+fn identity(d: usize) -> Vec<Vec<f64>> {
+    let mut matrix = vec![vec![0.0; d]; d];
+    for (i, row) in matrix.iter_mut().enumerate() {
+        row[i] = 1.0;
+    }
+    matrix
 }
 
 fn sample_covariance(columns: &[Vec<f64>]) -> Vec<Vec<f64>> {

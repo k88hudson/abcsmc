@@ -1,7 +1,6 @@
 use crate::{
     CalibrationModel, Distance, Draw, Params, Particle, PerturbationKernel, Population, Priors,
 };
-use core::f64;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use rand_distr::{Distribution, weighted::WeightedIndex};
 use rayon::prelude::*;
@@ -155,19 +154,30 @@ where
     check_arity::<M>(&priors);
     let max_attempts = model.max_attempts_per_proposal();
     let particle_sampler = WeightedIndex::new(&previous.weights).unwrap();
+    let log_previous_weights: Vec<f64> = previous
+        .weights
+        .iter()
+        .map(|&weight| {
+            if weight > 0.0 {
+                weight.ln()
+            } else {
+                f64::NEG_INFINITY
+            }
+        })
+        .collect();
 
     let seeds: Vec<u64> = (0..n_particles).map(|_| rng.next_u64()).collect();
 
-    let results: Vec<(Option<Particle<M>>, u64)> = seeds
+    let results: Vec<(Option<Accepted<M>>, u64)> = seeds
         .into_par_iter()
         .map(|seed| {
             let mut rng = StdRng::seed_from_u64(seed);
             for n_attempts in 1..=max_attempts {
-                let Some((proposed, proposed_prior_density)) = (0..max_attempts).find_map(|_| {
+                let Some((proposed, proposed_log_prior)) = (0..max_attempts).find_map(|_| {
                     let base = &previous.params[particle_sampler.sample(&mut rng)];
                     let proposed = kernel.perturb(base, &mut rng);
-                    let density = priors.density(&proposed);
-                    (density > 0.0).then_some((proposed, density))
+                    let log_density = priors.log_density(&proposed);
+                    log_density.is_finite().then_some((proposed, log_density))
                 }) else {
                     return (None, n_attempts - 1);
                 };
@@ -176,28 +186,29 @@ where
                 let output = model.simulate(&M::Draw::from_values(proposed.values()), sim_seed);
                 let distance = distance.distance(&output);
                 if distance <= error_threshold {
-                    let proposal_weight: f64 = previous
-                        .weights
-                        .iter()
-                        .zip(&previous.params)
-                        .map(|(weight, params)| {
-                            weight * kernel.transition_probability(&proposed, params)
-                        })
-                        .sum();
-                    let weight = if proposal_weight > 0.0 {
-                        proposed_prior_density / proposal_weight
+                    let log_proposal =
+                        log_sum_exp(log_previous_weights.iter().zip(&previous.params).map(
+                            |(&log_weight, params)| {
+                                log_weight + kernel.log_transition_probability(&proposed, params)
+                            },
+                        ));
+                    let log_weight = if log_proposal.is_finite() {
+                        proposed_log_prior - log_proposal
                     } else {
-                        0.0
+                        f64::NEG_INFINITY
                     };
 
                     on_accept(&proposed, distance, n_attempts);
                     return (
-                        Some(Particle {
-                            params: proposed,
-                            output,
-                            distance,
-                            weight,
-                            seed: sim_seed,
+                        Some(Accepted {
+                            particle: Particle {
+                                params: proposed,
+                                output,
+                                distance,
+                                weight: log_weight.exp(),
+                                seed: sim_seed,
+                            },
+                            log_weight,
                         }),
                         n_attempts,
                     );
@@ -209,21 +220,59 @@ where
         .collect();
 
     let n_attempts = results.iter().map(|(_, attempts)| attempts).sum();
-    let complete = results.iter().all(|(particle, _)| particle.is_some());
-    let mut particles: Vec<Particle<M>> = results
+    let complete = results.iter().all(|(accepted, _)| accepted.is_some());
+    let mut accepted: Vec<Accepted<M>> = results
         .into_iter()
-        .filter_map(|(particle, _)| particle)
+        .filter_map(|(accepted, _)| accepted)
         .collect();
 
     if complete {
-        let total_weight: f64 = particles.iter().map(|x| x.weight).sum();
-        particles.iter_mut().for_each(|x| x.weight /= total_weight);
+        let log_total = log_sum_exp(accepted.iter().map(|entry| entry.log_weight));
+        if log_total.is_finite() {
+            for entry in &mut accepted {
+                entry.particle.weight = (entry.log_weight - log_total).exp();
+            }
+        }
     }
+
+    let particles = accepted.into_iter().map(|entry| entry.particle).collect();
 
     StepOutput {
         particles,
         n_attempts,
         complete,
+    }
+}
+
+struct Accepted<M: CalibrationModel> {
+    particle: Particle<M>,
+    log_weight: f64,
+}
+
+fn log_sum_exp(values: impl Iterator<Item = f64>) -> f64 {
+    let mut max = f64::NEG_INFINITY;
+    let mut sum = 0.0;
+    for value in values {
+        if value.is_nan() {
+            return f64::NAN;
+        }
+        if value == f64::NEG_INFINITY {
+            continue;
+        }
+        if value == f64::INFINITY {
+            return f64::INFINITY;
+        }
+        if value > max {
+            sum = sum * (max - value).exp() + 1.0;
+            max = value;
+        } else {
+            sum += (value - max).exp();
+        }
+    }
+    if max == f64::NEG_INFINITY {
+        f64::NEG_INFINITY
+    } else {
+        max + sum.ln()
     }
 }
 

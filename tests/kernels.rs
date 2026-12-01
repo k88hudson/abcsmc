@@ -264,3 +264,26 @@ fn model_selected_kernel_drives_the_run() {
         }
     }
 }
+
+#[test]
+fn adapters_handle_collapsed_and_singular_populations() {
+    let collapsed = vec![reals(&[2.0, 4.0]), reals(&[2.0, 4.0])];
+    let origin = reals(&[2.0, 4.0]);
+
+    let mut normal: Box<dyn PerturbationKernel> = Box::new(NormalKernel::new(0, 1.5));
+    AdaptNormalVariance.adapt(&collapsed, normal.as_mut());
+    let p_normal = normal.transition_probability(&origin, &origin);
+    assert!(p_normal.is_finite() && p_normal > 0.0, "{p_normal}");
+
+    let mut uniform: Box<dyn PerturbationKernel> = Box::new(UniformKernel::new(0, 2.0));
+    AdaptUniformVariance.adapt(&collapsed, uniform.as_mut());
+    let p_uniform = uniform.transition_probability(&origin, &origin);
+    assert!(p_uniform.is_finite() && p_uniform > 0.0, "{p_uniform}");
+
+    // Collinear columns: x1 = 2 * x0, so sample covariance is rank-1 (singular).
+    let collinear = vec![reals(&[1.0, 2.0]), reals(&[2.0, 4.0]), reals(&[3.0, 6.0])];
+    let mut mvn: Box<dyn PerturbationKernel> = Box::new(MultivariateNormalKernel::new(vec![0, 1]));
+    AdaptMultivariateNormalVariance.adapt(&collinear, mvn.as_mut());
+    let p_mvn = mvn.transition_probability(&origin, &origin);
+    assert!(p_mvn.is_finite() && p_mvn > 0.0, "{p_mvn}");
+}

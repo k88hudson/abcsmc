@@ -55,6 +55,14 @@ impl ParamPrior {
             _ => 0.0,
         }
     }
+
+    fn log_density(&self, value: Value) -> f64 {
+        match (self, value) {
+            (ParamPrior::Continuous(d), Value::Real(x)) => d.log_density(x),
+            (ParamPrior::Discrete(d), Value::Int(k)) => d.log_density(k),
+            _ => f64::NEG_INFINITY,
+        }
+    }
 }
 
 impl fmt::Display for ParamPrior {
@@ -108,6 +116,14 @@ impl Priors {
             .zip(&params.0)
             .map(|(p, v)| p.density(*v))
             .product()
+    }
+
+    pub fn log_density(&self, params: &Params) -> f64 {
+        self.priors
+            .iter()
+            .zip(&params.0)
+            .map(|(p, v)| p.log_density(*v))
+            .sum()
     }
 }
 

@@ -327,6 +327,19 @@ impl RealPrior {
             Real::Beta(_, d, min, width) => d.pdf((x - min) / width) / width,
         }
     }
+
+    /// Log probability density at `x`; negative infinity outside the support.
+    pub(crate) fn log_density(&self, x: f64) -> f64 {
+        match &self.0 {
+            Real::Uniform(_, d) => d.ln_pdf(x),
+            Real::Normal(_, d) => d.ln_pdf(x),
+            Real::Exponential(_, d) => d.ln_pdf(x),
+            Real::LogNormal(_, d) => d.ln_pdf(x),
+            Real::Gamma(_, d) => d.ln_pdf(x),
+            Real::Weibull(_, d) => d.ln_pdf(x),
+            Real::Beta(_, d, min, width) => d.ln_pdf((x - min) / width) - width.ln(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -456,6 +469,18 @@ impl IntPrior {
             Int::Poisson(_, d) => non_negative(k).map_or(0.0, |k| d.pmf(k)),
             Int::Binomial(_, d) => non_negative(k).map_or(0.0, |k| d.pmf(k)),
             Int::NegativeBinomial(_, d) => non_negative(k).map_or(0.0, |k| d.pmf(k)),
+        }
+    }
+
+    /// Log probability mass at `k`; negative infinity outside the support.
+    pub(crate) fn log_density(&self, k: i64) -> f64 {
+        match &self.0 {
+            Int::DiscreteUniform(_, d) => d.ln_pmf(k),
+            Int::Poisson(_, d) => non_negative(k).map_or(f64::NEG_INFINITY, |k| d.ln_pmf(k)),
+            Int::Binomial(_, d) => non_negative(k).map_or(f64::NEG_INFINITY, |k| d.ln_pmf(k)),
+            Int::NegativeBinomial(_, d) => {
+                non_negative(k).map_or(f64::NEG_INFINITY, |k| d.ln_pmf(k))
+            }
         }
     }
 }

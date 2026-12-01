@@ -10,6 +10,14 @@ use crate::{Params, Priors, Value};
 pub trait PerturbationKernel: Any + Send + Sync {
     fn perturb(&self, from: &Params, rng: &mut StdRng) -> Params;
     fn transition_probability(&self, to: &Params, from: &Params) -> f64;
+    fn log_transition_probability(&self, to: &Params, from: &Params) -> f64 {
+        let prob = self.transition_probability(to, from);
+        if prob > 0.0 {
+            prob.ln()
+        } else {
+            f64::NEG_INFINITY
+        }
+    }
 }
 
 /// One multivariate normal over the real parameters, plus a fixed ±1 walk for
@@ -56,6 +64,10 @@ impl PerturbationKernel for NormalKernel {
     fn transition_probability(&self, to: &Params, from: &Params) -> f64 {
         normal_pdf(to.real(self.param) - from.real(self.param), self.std_dev)
     }
+
+    fn log_transition_probability(&self, to: &Params, from: &Params) -> f64 {
+        log_normal_pdf(to.real(self.param) - from.real(self.param), self.std_dev)
+    }
 }
 
 pub struct UniformKernel {
@@ -88,6 +100,16 @@ impl PerturbationKernel for UniformKernel {
             1.0 / self.width
         } else {
             0.0
+        }
+    }
+
+    fn log_transition_probability(&self, to: &Params, from: &Params) -> f64 {
+        let half = 0.5 * self.width;
+        let from = from.real(self.param);
+        if (from - half..=from + half).contains(&to.real(self.param)) {
+            -self.width.ln()
+        } else {
+            f64::NEG_INFINITY
         }
     }
 }
@@ -123,6 +145,14 @@ impl PerturbationKernel for DiscreteUniformKernel {
             0.0
         }
     }
+
+    fn log_transition_probability(&self, to: &Params, from: &Params) -> f64 {
+        if (to.int(self.param) - from.int(self.param)).abs() <= self.half_width {
+            -((2 * self.half_width + 1) as f64).ln()
+        } else {
+            f64::NEG_INFINITY
+        }
+    }
 }
 
 /// The covariance must be set (normally by `AdaptMultivariateNormalVariance`
@@ -135,7 +165,7 @@ pub struct MultivariateNormalKernel {
 struct Covariance {
     cholesky: Vec<Vec<f64>>,
     precision: Vec<Vec<f64>>,
-    normalizer: f64,
+    log_normalizer: f64,
 }
 
 impl MultivariateNormalKernel {
@@ -149,12 +179,28 @@ impl MultivariateNormalKernel {
         kernel
     }
 
+    pub(crate) fn has_covariance(&self) -> bool {
+        self.cov.is_some()
+    }
+
     pub fn set_covariance(&mut self, cov: Vec<Vec<f64>>) {
+        assert!(
+            self.try_set_covariance(&cov),
+            "covariance must be positive definite (has the population collapsed onto a single value?)"
+        );
+    }
+
+    /// Attempts to set the covariance matrix, returning `false` if it is not positive definite.
+    pub fn try_set_covariance(&mut self, cov: &[Vec<f64>]) -> bool {
         let d = self.params.len();
         assert_eq!(cov.len(), d, "covariance dimension mismatch");
-        let cholesky = cholesky(&cov).expect(
-            "covariance must be positive definite (has the population collapsed onto a single value?)",
+        assert!(
+            cov.iter().all(|row| row.len() == d),
+            "covariance matrix must be square"
         );
+        let Some(cholesky) = cholesky(cov) else {
+            return false;
+        };
         // Columns of L⁻¹, so Σ⁻¹ = L⁻ᵀ L⁻¹ has entries Σₖ inverse[i][k] inverse[j][k].
         let inverse: Vec<Vec<f64>> = (0..d)
             .map(|j| {
@@ -170,13 +216,14 @@ impl MultivariateNormalKernel {
                     .collect()
             })
             .collect();
-        let sqrt_det: f64 = (0..d).map(|i| cholesky[i][i]).product();
-        let normalizer = 1.0 / ((2.0 * std::f64::consts::PI).powf(d as f64 / 2.0) * sqrt_det);
+        let log_sqrt_det: f64 = (0..d).map(|i| cholesky[i][i].ln()).sum();
+        let log_normalizer = -0.5 * d as f64 * (2.0 * std::f64::consts::PI).ln() - log_sqrt_det;
         self.cov = Some(Covariance {
             cholesky,
             precision,
-            normalizer,
+            log_normalizer,
         });
+        true
     }
 
     fn cov(&self) -> &Covariance {
@@ -199,6 +246,10 @@ impl PerturbationKernel for MultivariateNormalKernel {
     }
 
     fn transition_probability(&self, to: &Params, from: &Params) -> f64 {
+        self.log_transition_probability(to, from).exp()
+    }
+
+    fn log_transition_probability(&self, to: &Params, from: &Params) -> f64 {
         let cov = self.cov();
         let diff = |&p: &usize| to.real(p) - from.real(p);
         let quad: f64 = self
@@ -215,7 +266,7 @@ impl PerturbationKernel for MultivariateNormalKernel {
                 diff(pi) * row
             })
             .sum();
-        cov.normalizer * (-0.5 * quad).exp()
+        cov.log_normalizer - 0.5 * quad
     }
 }
 
@@ -243,11 +294,23 @@ impl PerturbationKernel for IndependentKernels {
             .map(|kernel| kernel.transition_probability(to, from))
             .product()
     }
+
+    fn log_transition_probability(&self, to: &Params, from: &Params) -> f64 {
+        self.kernels
+            .iter()
+            .map(|kernel| kernel.log_transition_probability(to, from))
+            .sum()
+    }
 }
 
 fn normal_pdf(x: f64, std_dev: f64) -> f64 {
     let z = x / std_dev;
     (-0.5 * z * z).exp() / (std_dev * (2.0 * std::f64::consts::PI).sqrt())
+}
+
+fn log_normal_pdf(x: f64, std_dev: f64) -> f64 {
+    let z = x / std_dev;
+    -0.5 * z * z - std_dev.ln() - 0.5 * (2.0 * std::f64::consts::PI).ln()
 }
 
 /// Lower-triangular `L` with `L Lᵀ = a`, or `None` if `a` is not positive definite.

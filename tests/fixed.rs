@@ -510,3 +510,48 @@ fn trajectory_sample_spans_a_population_not_divisible_by_the_cap() {
     assert_eq!(particles[0], 0);
     assert_eq!(particles[199], 398);
 }
+
+/// Many wide normal priors whose joint linear-space density underflows f64.
+struct HighDimNormalModel(usize);
+
+impl CalibrationModel for HighDimNormalModel {
+    type Draw = Params;
+    type Output = f64;
+
+    fn priors(&self) -> Priors {
+        let mut priors = Priors::new();
+        for _ in 0..self.0 {
+            priors = priors.push(RealPrior::normal(0.0, 100.0).unwrap());
+        }
+        priors
+    }
+
+    fn simulate(&self, _draw: &Params, _seed: u64) -> f64 {
+        0.0
+    }
+
+    fn max_attempts_per_proposal(&self) -> u64 {
+        20
+    }
+}
+
+#[test]
+fn high_dimensional_log_space_weights_do_not_underflow() {
+    let generations = run_with(
+        &HighDimNormalModel(150),
+        &|y: &f64| *y,
+        &[1.0, 0.5],
+        20,
+        "",
+        &Silent,
+    );
+    assert_eq!(generations.len(), 2);
+    let total: f64 = generations[1].particles.iter().map(|p| p.weight).sum();
+    assert!((total - 1.0).abs() < 1e-9, "total weight {total}");
+    assert!(
+        generations[1]
+            .particles
+            .iter()
+            .all(|p| p.weight.is_finite() && p.weight > 0.0)
+    );
+}

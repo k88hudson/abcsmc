@@ -83,6 +83,12 @@ fn tolerances_fall_by_the_quantile_and_stop_at_the_floor() {
 
 #[test]
 fn the_generation_limit_counts_the_prior() {
+    let zero = Adaptive {
+        max_generations: 0,
+        ..SCHEDULE
+    };
+    assert!(run_adaptive_with(&NoisyProduct, &to_twelve, zero, N, "", &Silent).is_empty());
+
     let schedule = Adaptive {
         max_generations: 3,
         ..SCHEDULE

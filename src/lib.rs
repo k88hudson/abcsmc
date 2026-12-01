@@ -329,6 +329,9 @@ where
     D: Distance<M::Output> + ?Sized,
     O: RunObserver<M>,
 {
+    if sampler.completed() >= schedule.max_generations {
+        return;
+    }
     let mut tolerance = Some(tolerance);
     while let Some(next) = tolerance {
         let completed = sampler.completed() + 1;
