@@ -8,7 +8,7 @@ Add `abcsmc` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-abcsmc = { path = "../abcsmc" } # or git / crates.io source
+abcsmc = { git = "https://github.com/k88hudson/abcsmc" }
 rand = "0.10"
 ```
 
@@ -22,7 +22,7 @@ Enable the optional `serde` feature if you want to:
 
 ```toml
 [dependencies]
-abcsmc = { path = "../abcsmc", features = ["serde"] }
+abcsmc = { git = "https://github.com/k88hudson/abcsmc", features = ["serde"] }
 ```
 
 ## A Complete First Example
