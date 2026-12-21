@@ -1,0 +1,6 @@
+.vitepress/dist
+.vitepress/cache
+node_modules
+pnpm-lock.yaml
+# Prettier's markdown parser rewrites * and _ inside inline LaTeX math ($...$).
+*.md

@@ -24,7 +24,9 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: viewer/pnpm-lock.yaml
+          cache-dependency-path: |
+            viewer/pnpm-lock.yaml
+            docs/pnpm-lock.yaml
       - uses: actions/cache@v6
         with:
           path: |

@@ -35,7 +35,7 @@ run_serial = [
 ]
 
 [tasks.check]
-run_serial = ["plz:lint", "plz:test", "plz:wasm", "plz:ui:lint", "plz:ui:unit", "plz:ui:build"]
+run_serial = ["plz:lint", "plz:test", "plz:wasm", "plz:ui:lint", "plz:ui:unit", "plz:ui:build", "plz:docs:lint", "plz:docs:build"]
 
 # Runs the renewal example and writes examples/output/{particles,trajectories}.csv
 [tasks.renewal]
@@ -71,4 +71,32 @@ run = "prettier --check ."
 
 [taskgroup.ui.format]
 depends = ["ui.setup"]
+run = "prettier --write ."
+
+[taskgroup.docs.extends]
+env = "pnpm"
+dir = "docs"
+
+[taskgroup.docs.setup]
+run = "pnpm install"
+
+# VitePress dev server for the user guide
+[taskgroup.docs.dev]
+depends = ["docs.setup"]
+run = "vitepress dev"
+
+[taskgroup.docs.build]
+depends = ["docs.setup"]
+run = "vitepress build"
+
+[taskgroup.docs.preview]
+depends = ["docs.setup"]
+run = "vitepress preview"
+
+[taskgroup.docs.lint]
+depends = ["docs.setup"]
+run = "prettier --check ."
+
+[taskgroup.docs.format]
+depends = ["docs.setup"]
 run = "prettier --write ."
