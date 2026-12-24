@@ -109,7 +109,6 @@ test.describe("without file handles", () => {
         .locator(".line-chart-wrapper, .bar-chart-wrapper"),
     ).toHaveCount(2);
     const posteriors = page.getByTestId("posteriors");
-    await expect(posteriors).toContainText("Gen 4");
     await expect(posteriors.locator("tbody tr")).toHaveCount(2);
     await expect(posteriors.locator("tbody tr").first()).toContainText("r0");
     await expect(posteriors.locator("thead")).toContainText("90% CI");
@@ -120,15 +119,18 @@ test.describe("without file handles", () => {
       "color",
       "rgb(37, 99, 235)",
     );
-    // The chart settings sit in the sidebar, which no longer lists the
-    // parameters.
-    const sidebar = page.locator(".side-section");
-    await expect(sidebar.getByLabel("Log scale")).toBeVisible();
-    await expect(sidebar.getByLabel("Annotations")).toBeVisible();
-    await expect(sidebar.getByTestId("time-axis")).toBeVisible();
-    await expect(sidebar.getByText("Parameters", { exact: true })).toHaveCount(
-      0,
-    );
+    // The series charts' settings sit under the Trajectories heading, and
+    // the sidebar does not list the parameters.
+    const settings = page
+      .getByTestId("trajectories")
+      .getByTestId("series-controls");
+    await expect(page.getByTestId("series-controls")).toHaveCount(1);
+    await expect(settings.getByLabel("Log scale")).toBeVisible();
+    await expect(settings.getByLabel("Annotations")).toBeVisible();
+    await expect(settings.getByTestId("time-axis")).toBeVisible();
+    await expect(
+      page.locator(".side-section").getByText("Parameters", { exact: true }),
+    ).toHaveCount(0);
     await expect(posteriors.locator("tbody tr").first()).toContainText(" – ");
     // The priors are on their own tab, not repeated here.
     await expect(posteriors).not.toContainText("Exponential");
@@ -489,11 +491,16 @@ test.describe("without file handles", () => {
     // One chart per series.
     const intervals = page.getByTestId("intervals");
     await expect(intervals.locator(".line-chart-wrapper")).toHaveCount(2);
-    await expect(intervals).toContainText(
-      "Symptomatic incidence credible intervals: Gen 4, 20 of 100 accepted particles",
+    // The title names the series, the subtitle what is in view.
+    const intervalCharts = intervals.locator(".line-chart-wrapper");
+    await expect(intervalCharts.first()).toContainText(
+      "Credible intervals: Symptomatic incidence",
     );
-    await expect(intervals).toContainText(
-      "Cumulative symptomatic incidence credible intervals: Gen 4",
+    await expect(intervalCharts.first()).toContainText(
+      "Gen 4, 20 of 100 accepted particles",
+    );
+    await expect(intervalCharts.last()).toContainText(
+      "Credible intervals: Cumulative symptomatic incidence",
     );
     await expect(
       intervals.locator("svg text").getByText("Mean", { exact: true }),
@@ -505,9 +512,12 @@ test.describe("without file handles", () => {
     await section.getByRole("combobox", { name: "Generation" }).click();
     await page.getByRole("option", { name: "All generations" }).click();
     await expect(intervals.locator(".line-chart-wrapper")).toHaveCount(10);
-    await expect(
-      intervals.locator(".line-chart-wrapper").first(),
-    ).toContainText("Symptomatic incidence credible intervals: Prior");
+    await expect(intervalCharts.first()).toContainText(
+      "Credible intervals: Symptomatic incidence",
+    );
+    await expect(intervalCharts.first()).toContainText(
+      "Prior, 20 of 100 accepted particles",
+    );
 
     await view.getByRole("button", { name: "Trajectories" }).click();
     await expect(legendToggles).toHaveCount(2);
@@ -522,14 +532,16 @@ test.describe("without file handles", () => {
     await expect(page.getByTestId("status")).toHaveText("Finished");
 
     const section = page.getByTestId("trajectories");
-    const subtitle = section.locator("h2 small");
-    await expect(subtitle).toHaveText(
+    // The first chart's title says what is in view.
+    const subtitle = section.locator(".line-chart-wrapper").first();
+    await expect(subtitle).toContainText("Trajectories: Symptomatic incidence");
+    await expect(subtitle).toContainText(
       "Gen 4, 20 of 100 accepted particles, 20 rejected simulations",
     );
 
     await section.getByRole("combobox", { name: "Generation" }).click();
     await page.getByRole("option", { name: "All generations" }).click();
-    await expect(subtitle).toHaveText(
+    await expect(subtitle).toContainText(
       "All generations, 100 of 500 accepted particles, 80 rejected simulations",
     );
 
@@ -539,11 +551,10 @@ test.describe("without file handles", () => {
     await expect(charts).toHaveCount(2);
     await section.getByText("Facet by generation").click();
     await expect(charts).toHaveCount(10);
-    await expect(charts.first()).toContainText(
-      "Symptomatic incidence, Prior: 20 accepted, 0 rejected",
-    );
+    await expect(charts.first()).toContainText("Symptomatic incidence, Prior");
+    await expect(charts.first()).toContainText("20 accepted, 0 rejected");
     await expect(charts.nth(5)).toContainText(
-      "Cumulative symptomatic incidence, Prior: 20 accepted, 0 rejected",
+      "Cumulative symptomatic incidence, Prior",
     );
     const ticks = (i: number) =>
       charts
@@ -742,19 +753,16 @@ test.describe("without file handles", () => {
     await expect(trajectories).toContainText("Accepted median");
     await expect(trajectories).toContainText("Accepted range");
     await expect(trajectories).not.toContainText("Rejected range");
-    await page
+    const view = page
       .getByTestId("trajectories")
-      .getByRole("button", { name: "Credible intervals" })
-      .click();
+      .getByRole("group", { name: "View" });
+    await view.getByRole("button", { name: "Credible intervals" }).click();
     const intervals = await hover("trajectories", 0.1);
     await expect(intervals).toContainText("Mean");
     await expect(intervals).toContainText("Median");
     await expect(intervals).toContainText("50% band");
     await expect(intervals).toContainText("90% band");
-    await page
-      .getByTestId("trajectories")
-      .getByRole("button", { name: "Trajectories" })
-      .click();
+    await view.getByRole("button", { name: "Trajectories" }).click();
 
     const overlay = await hover("overlays", 0.45);
     await expect(overlay).toContainText("Density at r0 =");
@@ -772,6 +780,49 @@ test.describe("without file handles", () => {
     const projected = await hover("projections", 0.6);
     await expect(projected).toContainText("Median");
     await expect(projected).not.toContainText("Observed");
+  });
+
+  test("sections collapse, stay in the export, and are remembered", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByLabel("Load run.jsonl").setInputFiles(fixture);
+    await expect(page.getByTestId("status")).toHaveText("Finished");
+
+    // Every Calibration section has a toggle in its heading.
+    for (const title of [
+      "Posteriors",
+      "Trajectories",
+      "Posterior across generations",
+      "Per generation",
+      "Parameter correlations",
+    ])
+      await expect(
+        page.getByRole("heading", { name: title }).getByRole("button"),
+      ).toHaveAttribute("aria-expanded", "true");
+
+    const section = page.getByTestId("trajectories");
+    const toggle = section.getByRole("heading").getByRole("button");
+    const chart = section.locator(".line-chart-wrapper").first();
+    await expect(chart).toBeVisible();
+    const width = (await chart.boundingBox())!.width;
+
+    // A collapsed section keeps its heading; its charts are hidden but
+    // keep their width, so exports still draw them.
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(chart).toBeHidden();
+    await expect(section.getByRole("heading")).toHaveText("Trajectories");
+    expect((await chart.boundingBox())!.width).toBe(width);
+    await expect(page.getByTestId("posteriors").locator("table")).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByTestId("status")).toHaveText("Finished");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(chart).toBeHidden();
+
+    await toggle.click();
+    await expect(chart).toBeVisible();
   });
 
   test("the trajectories tooltip stops at every index, whatever is showing", async ({

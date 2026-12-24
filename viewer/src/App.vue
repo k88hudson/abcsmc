@@ -10,7 +10,6 @@ import {
 } from "vue";
 import {
   Button,
-  DatePicker,
   Hint,
   SelectBox,
   SidebarLayout,
@@ -31,6 +30,7 @@ import {
   type TimeAxis,
 } from "./axis";
 import ChartTip from "./ChartTip.vue";
+import CollapsibleSection from "./CollapsibleSection.vue";
 import CorrelationTable, { type CorrelationRow } from "./CorrelationTable.vue";
 import Pager from "./Pager.vue";
 import {
@@ -42,6 +42,8 @@ import {
   type CorrelationSort,
 } from "./correlations";
 import PosteriorTable, { type PosteriorRow } from "./PosteriorTable.vue";
+import SeriesControls from "./SeriesControls.vue";
+import { loadCollapsed, saveCollapsed } from "./sections";
 import { columnsToCsv, fileStem } from "./csv";
 import { downloadBytes, exportOutputs } from "./export";
 import {
@@ -119,6 +121,17 @@ const TRAJECTORY_MODES = [
   { value: "intervals", label: "Credible intervals" },
 ];
 const main = ref<HTMLElement | null>(null);
+
+// The main area's sections that are collapsed, by id.
+const collapsed = reactive(new Set(loadCollapsed()));
+function sectionOpen(id: string): boolean {
+  return !collapsed.has(id);
+}
+function setSectionOpen(id: string, open: boolean) {
+  if (open) collapsed.delete(id);
+  else collapsed.add(id);
+  saveCollapsed([...collapsed]);
+}
 const exporting = ref(false);
 const yScaleType = computed(() => (logScale.value ? "log" : "linear"));
 let stopTail: (() => void) | null = null;
@@ -128,27 +141,6 @@ const selectedRemoteRun = ref<string | null>(null);
 
 // Model time or calendar time on the series charts, remembered per run.
 const timeAxis = reactive<TimeAxis>(defaultAxis());
-const TIME_MODES = [
-  { value: "model", label: "Model time" },
-  { value: "calendar", label: "Calendar time" },
-];
-const STEPS = computed(() => {
-  const steps = [
-    { value: "1", label: "Daily" },
-    { value: "7", label: "Weekly" },
-  ];
-  const step = String(timeAxis.stepDays);
-  // A log's calendar can step by any number of days.
-  if (!steps.some((s) => s.value === step))
-    steps.push({ value: step, label: `Every ${step} days` });
-  return steps;
-});
-const stepChoice = computed({
-  get: () => String(timeAxis.stepDays),
-  set: (value: string | undefined) => {
-    if (value) timeAxis.stepDays = Number(value);
-  },
-});
 const calendar = computed(() => calendarOf(timeAxis));
 const xAxisLabel = computed(() => (calendar.value ? "Date" : "Index"));
 const ownAxis = computed(() => logAxis(run.calendar));
@@ -552,11 +544,9 @@ function seriesValues<T extends { series: Series[] }>(
 }
 
 // A chart title that names the series it shows, when the series has a name:
-// "Trajectories: ..." or "Cases trajectories: ...".
-function titled(base: string, name: string | null, rest: string): string {
-  return name === null
-    ? `${base}: ${rest}`
-    : `${name} ${base.toLowerCase()}: ${rest}`;
+// "Trajectories" or "Trajectories: Cases". What is in view is the subtitle.
+function titled(base: string, name: string | null): string {
+  return name === null ? base : `${base}: ${name}`;
 }
 
 // Weighted mean and central 50% and 90% bands of `trajectories`, with the
@@ -719,14 +709,11 @@ const intervalGroups = computed(() => {
       return [
         {
           key: g.generation,
+          subtitle: `${label}, ${trajectories.length} of ${g.particles.length} accepted particles`,
           ...bandChart(
             trajectories,
             name,
-            titled(
-              "Credible intervals",
-              name,
-              `${label}, ${trajectories.length} of ${g.particles.length} accepted particles`,
-            ),
+            titled("Credible intervals", name),
             fileStem(run.id, "intervals", name, label),
           ),
         },
@@ -974,7 +961,8 @@ const trajectoryGroups = computed(() => {
       // Facets are narrow, so their titles are short.
       ...(views.length > 1
         ? {
-            title: `${name === null ? "" : `${name}, `}${view.label}: ${view.trajectories.length} accepted, ${view.rejected.length} rejected`,
+            title: name === null ? view.label : `${name}, ${view.label}`,
+            subtitle: `${view.trajectories.length} accepted, ${view.rejected.length} rejected`,
           }
         : {}),
     }));
@@ -1192,7 +1180,8 @@ function trajectoryDownload(g: TrajectoryView) {
   for (const t of rejected) length = Math.max(length, t.values.length);
   if (mean) length = Math.max(length, mean.length);
   return {
-    title: titled("Trajectories", g.name, trajectorySubtitle(g)),
+    title: titled("Trajectories", g.name),
+    subtitle: trajectorySubtitle(g),
     filename: fileStem(run.id, "trajectories", g.name, g.label),
     csv: () =>
       columnsToCsv([
@@ -1504,7 +1493,6 @@ const summaryTable = computed(() => {
     range(x.q25, x.q75),
   ];
   return {
-    label: generationLabel(g),
     reference,
     columns: ["Mean", "SD", "Median", "90% CI", "50% CI"],
     rows: summaries.map((s, i): PosteriorRow => ({
@@ -1782,31 +1770,6 @@ function fmt(x: number, digits = 3): string {
       </section>
 
       <section class="side-section">
-        <h3>Charts</h3>
-        <div class="chart-toggles">
-          <Toggle v-model="logScale" label="Log scale" />
-          <Toggle v-model="showAnnotations" label="Annotations" />
-        </div>
-        <div class="time-axis" data-testid="time-axis">
-          <ToggleGroup
-            v-model="timeAxis.mode"
-            :options="TIME_MODES"
-            label="X axis"
-            hide-label
-            required
-          />
-          <div v-if="timeAxis.mode === 'calendar'" class="time-axis__fields">
-            <DatePicker
-              v-model="timeAxis.start"
-              label="Start date"
-              hint="The date of index 0"
-            />
-            <SelectBox v-model="stepChoice" :options="STEPS" label="Step" />
-          </div>
-        </div>
-      </section>
-
-      <section class="side-section">
         <h3>Run</h3>
         <dl class="facts">
           <dt v-if="source">File</dt>
@@ -1939,11 +1902,15 @@ function fmt(x: number, digits = 3): string {
           </p>
         </section>
 
-        <section v-if="current" class="live" data-testid="live">
-          <h2>
-            Generation {{ current.generation }}
-            <small>tolerance {{ tolerance(current) }}</small>
-          </h2>
+        <CollapsibleSection
+          v-if="current"
+          class="live"
+          data-testid="live"
+          :title="`Generation ${current.generation}`"
+          :subtitle="`tolerance ${tolerance(current)}`"
+          :open="sectionOpen('live')"
+          @update:open="setSectionOpen('live', $event)"
+        >
           <div
             class="progress"
             role="progressbar"
@@ -1998,13 +1965,15 @@ function fmt(x: number, digits = 3): string {
                 :markers="chartMarkers"
                 :intervals="chart.intervals"
                 :interval-style="intervalStyle"
-                :height="240"
+                :height="260"
                 :x-label="xAxisLabel"
-                y-label="Value"
+                y-tick-label-position="above"
+                y-grid
                 :y-scale-type="yScaleType"
                 :filename="chart.filename"
                 :data-export-name="chart.filename"
                 :title="chart.title"
+                :subtitle="chart.subtitle"
                 :csv="chart.csv"
                 tooltip-trigger="hover"
                 legend-toggle
@@ -2020,32 +1989,30 @@ function fmt(x: number, digits = 3): string {
               </LineChart>
             </div>
           </div>
-        </section>
+        </CollapsibleSection>
 
-        <section v-if="summaryTable" data-testid="posteriors">
-          <h2>
-            Posteriors
-            <small
-              >{{ summaryTable.label }}, weighted mean, SD, median, and credible
-              intervals</small
-            >
-          </h2>
+        <CollapsibleSection
+          v-if="summaryTable"
+          data-testid="posteriors"
+          title="Posteriors"
+          :open="sectionOpen('posteriors')"
+          @update:open="setSectionOpen('posteriors', $event)"
+        >
           <PosteriorTable
             :columns="summaryTable.columns"
             :rows="summaryTable.rows"
             :reference="summaryTable.reference"
             :color="palette.posterior"
           />
-        </section>
+        </CollapsibleSection>
 
-        <section
+        <CollapsibleSection
           v-if="trajectoryView && hasTrajectoryData"
           data-testid="trajectories"
+          title="Trajectories"
+          :open="sectionOpen('trajectories')"
+          @update:open="setSectionOpen('trajectories', $event)"
         >
-          <h2>
-            Trajectories
-            <small>{{ trajectorySubtitle(trajectoryView) }}</small>
-          </h2>
           <div class="chart-controls">
             <ToggleGroup
               v-model="trajectoryMode"
@@ -2067,12 +2034,19 @@ function fmt(x: number, digits = 3): string {
               label="Facet by generation"
             />
           </div>
+          <!-- Only the showing tab has the series charts' settings, which
+               apply to every tab's. -->
+          <SeriesControls
+            v-if="activeTab === 'calibration'"
+            v-model:log-scale="logScale"
+            v-model:annotations="showAnnotations"
+            v-model:mode="timeAxis.mode"
+            v-model:start="timeAxis.start"
+            v-model:step-days="timeAxis.stepDays"
+          />
           <p v-if="trajectoryMode === 'intervals'" class="muted legend-hint">
             Weighted mean and central 50% and 90% bands of the logged accepted
             trajectories, one chart per generation.
-          </p>
-          <p v-else class="muted legend-hint">
-            Click a legend item to hide or show it.
           </p>
           <div
             v-if="trajectoryMode === 'intervals'"
@@ -2092,13 +2066,15 @@ function fmt(x: number, digits = 3): string {
                   :markers="chartMarkers"
                   :intervals="chart.intervals"
                   :interval-style="intervalStyle"
-                  :height="group.charts.length > 1 ? 300 : 260"
+                  :height="group.charts.length > 1 ? 320 : 280"
                   :x-label="xAxisLabel"
-                  y-label="Value"
+                  y-tick-label-position="above"
+                  y-grid
                   :y-scale-type="yScaleType"
                   :filename="chart.filename"
                   :data-export-name="chart.filename"
                   :title="chart.title"
+                  :subtitle="chart.subtitle"
                   :csv="chart.csv"
                   tooltip-trigger="hover"
                 >
@@ -2125,13 +2101,15 @@ function fmt(x: number, digits = 3): string {
                   :markers="chartMarkers"
                   :intervals="chart.intervals"
                   :interval-style="intervalStyle"
-                  :height="group.charts.length > 1 ? 300 : 260"
+                  :height="group.charts.length > 1 ? 320 : 280"
                   :x-label="xAxisLabel"
-                  y-label="Value"
+                  y-tick-label-position="above"
+                  y-grid
                   :y-scale-type="yScaleType"
                   :filename="chart.filename"
                   :data-export-name="chart.filename"
                   :title="chart.title"
+                  :subtitle="chart.subtitle"
                   :csv="chart.csv"
                   tooltip-trigger="hover"
                   legend-toggle
@@ -2148,14 +2126,15 @@ function fmt(x: number, digits = 3): string {
               </div>
             </div>
           </div>
-        </section>
+        </CollapsibleSection>
 
-        <section v-if="completed.length" data-testid="overlays">
-          <h2>Posterior across generations</h2>
-          <p class="muted">
-            Prior in grey, later generations
-            {{ isDark ? "lighter" : "darker" }}.
-          </p>
+        <CollapsibleSection
+          v-if="completed.length"
+          data-testid="overlays"
+          title="Posterior across generations"
+          :open="sectionOpen('overlays')"
+          @update:open="setSectionOpen('overlays', $event)"
+        >
           <div class="grid">
             <div v-for="o in overlays" :key="o.name" class="cell">
               <LineChart
@@ -2204,10 +2183,15 @@ function fmt(x: number, digits = 3): string {
               </BarChart>
             </div>
           </div>
-        </section>
+        </CollapsibleSection>
 
-        <section v-if="cells.length" data-testid="cells">
-          <h2>Per generation</h2>
+        <CollapsibleSection
+          v-if="cells.length"
+          data-testid="cells"
+          title="Per generation"
+          :open="sectionOpen('cells')"
+          @update:open="setSectionOpen('cells', $event)"
+        >
           <div class="chart-controls">
             <SelectBox
               v-model="generationChoice"
@@ -2289,29 +2273,34 @@ function fmt(x: number, digits = 3): string {
               </div>
             </div>
           </div>
-        </section>
+        </CollapsibleSection>
 
-        <section v-if="correlationPairList.length" data-testid="correlations">
-          <h2>
-            Parameter correlations
-            <small v-if="shownGeneration"
-              >{{ generationLabel(shownGeneration) }}, weighted Pearson r</small
-            >
-          </h2>
+        <CollapsibleSection
+          v-if="correlationPairList.length"
+          data-testid="correlations"
+          title="Parameter correlations"
+          :subtitle="
+            shownGeneration ? generationLabel(shownGeneration) : undefined
+          "
+          :open="sectionOpen('correlations')"
+          @update:open="setSectionOpen('correlations', $event)"
+        >
           <p class="muted">
-            Every pair of parameters, or the chosen one's, ranked across all
-            pairs before paging. One dot per particle, the prior behind in grey.
-            A tilted cloud means the data pins the two parameters' combination
-            but not either one alone, which the marginal charts cannot show.
-            <template
-              v-if="
-                shownGeneration &&
-                shownGeneration.particles.length > MAX_SCATTER_DOTS
-              "
-            >
-              {{ MAX_SCATTER_DOTS }} of
-              {{ shownGeneration.particles.length }} particles are drawn; r uses
-              all of them.
+            How strongly each pair of parameters moves together (weighted
+            Pearson r). A strong correlation means the data constrain the pair
+            together, not each parameter on its own.
+            <template v-if="correlationView === 'plots'">
+              Each dot is a particle, with the prior behind in grey.
+              <template
+                v-if="
+                  shownGeneration &&
+                  shownGeneration.particles.length > MAX_SCATTER_DOTS
+                "
+              >
+                Only {{ MAX_SCATTER_DOTS }} of the
+                {{ shownGeneration.particles.length }} particles are drawn, r
+                uses all of them.
+              </template>
             </template>
           </p>
           <div class="correlation-controls">
@@ -2365,7 +2354,7 @@ function fmt(x: number, digits = 3): string {
             :total="correlationPairList.length"
             noun="pairs"
           />
-        </section>
+        </CollapsibleSection>
       </div>
 
       <section
@@ -2375,6 +2364,14 @@ function fmt(x: number, digits = 3): string {
         :inert="activeTab !== 'target'"
         data-testid="target"
       >
+        <SeriesControls
+          v-if="activeTab === 'target'"
+          v-model:log-scale="logScale"
+          v-model:annotations="showAnnotations"
+          v-model:mode="timeAxis.mode"
+          v-model:start="timeAxis.start"
+          v-model:step-days="timeAxis.stepDays"
+        />
         <div v-for="chart in targetCharts" :key="chart.key">
           <p class="muted">
             <template v-if="chart.name !== null">{{ chart.name }}: </template
@@ -2388,7 +2385,8 @@ function fmt(x: number, digits = 3): string {
             :interval-style="intervalStyle"
             :height="220"
             :x-label="xAxisLabel"
-            y-label="Value"
+            y-tick-label-position="above"
+            y-grid
             :y-scale-type="yScaleType"
             :filename="chart.filename"
             :data-export-name="chart.filename"
@@ -2433,10 +2431,14 @@ function fmt(x: number, digits = 3): string {
         :inert="activeTab !== 'projections'"
         data-testid="projections"
       >
-        <p class="muted">
-          Posterior particles simulated forward. Line is the weighted mean,
-          bands are the central 50% and 90%.
-        </p>
+        <SeriesControls
+          v-if="activeTab === 'projections'"
+          v-model:log-scale="logScale"
+          v-model:annotations="showAnnotations"
+          v-model:mode="timeAxis.mode"
+          v-model:start="timeAxis.start"
+          v-model:step-days="timeAxis.stepDays"
+        />
         <div class="cells">
           <div
             v-for="chart in projectionCharts"
@@ -2452,7 +2454,8 @@ function fmt(x: number, digits = 3): string {
               :interval-style="intervalStyle"
               :height="280"
               :x-label="xAxisLabel"
-              y-label="Value"
+              y-tick-label-position="above"
+              y-grid
               :y-scale-type="yScaleType"
               :filename="chart.filename"
               :data-export-name="chart.filename"
@@ -2483,6 +2486,7 @@ function fmt(x: number, digits = 3): string {
    keep their size and "Export outputs" still includes them. */
 .tab-panel.parked {
   height: 0;
+  margin: 0;
   overflow: hidden;
   visibility: hidden;
 }
@@ -2500,7 +2504,6 @@ function fmt(x: number, digits = 3): string {
   outline: 3px dashed #2563eb;
   outline-offset: -3px;
 }
-h2 small,
 h4 small {
   font-weight: normal;
   color: var(--color-text-muted, #64748b);
@@ -2540,28 +2543,6 @@ h4 small {
   width: 0.9em;
   height: 0.2em;
   border-radius: 1px;
-}
-.chart-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 1.25rem;
-  font-size: 0.85rem;
-  margin-bottom: 0.75rem;
-}
-.time-axis {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  font-size: 0.85rem;
-}
-.time-axis__fields {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-}
-.time-axis__fields > * {
-  flex: 1 1 0;
-  min-width: 0;
 }
 .side-section {
   margin-bottom: 1.25rem;
