@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { tailHandle } from "./sources";
+import { tailEventSource, tailHandle } from "./sources";
 
 // A handle whose file either serves `content` or throws on read.
 function fakeHandle(state: { content: string; fail?: boolean }) {
@@ -89,5 +89,62 @@ describe("tailHandle", () => {
     await vi.advanceTimersByTimeAsync(5);
     expect(errors).toHaveLength(1);
     stop();
+  });
+});
+
+describe("tailEventSource", () => {
+  it("delivers SSE lines and closes cleanly on done", () => {
+    const listeners = new Map<string, () => void>();
+    let closed = false;
+    let openedUrl = "";
+    let instance: FakeEventSource | null = null;
+    class FakeEventSource {
+      onmessage: ((event: MessageEvent<string>) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        openedUrl = url;
+        instance = this;
+      }
+      addEventListener(name: string, fn: () => void) {
+        listeners.set(name, fn);
+      }
+      close() {
+        closed = true;
+      }
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    const lines: string[] = [];
+    const errors: unknown[] = [];
+    let doneCalled = false;
+    const stop = tailEventSource(
+      "/api/runs/demo/events",
+      (l) => lines.push(...l),
+      (e) => errors.push(e),
+      () => {
+        doneCalled = true;
+      },
+    );
+
+    expect(openedUrl).toBe("/api/runs/demo/events");
+    const active = instance as FakeEventSource | null;
+    active?.onmessage?.({
+      data: '{"type":"run_started"}',
+    } as MessageEvent<string>);
+    expect(lines).toEqual(['{"type":"run_started"}']);
+
+    active?.onerror?.();
+    expect(errors).toHaveLength(1);
+    active?.onmessage?.({
+      data: '{"type":"progress"}',
+    } as MessageEvent<string>);
+    expect(errors).toEqual([expect.any(Error), null]);
+
+    listeners.get("done")?.();
+    expect(doneCalled).toBe(true);
+    expect(closed).toBe(true);
+
+    stop();
+    vi.unstubAllGlobals();
   });
 });

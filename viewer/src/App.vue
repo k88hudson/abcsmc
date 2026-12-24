@@ -65,10 +65,13 @@ import {
   saveRecent,
 } from "./recent";
 import {
+  fetchRemoteRuns,
   pickRunFile,
   readFile,
   supportsFilePicker,
+  tailEventSource,
   tailHandle,
+  type RemoteRunSummary,
 } from "./sources";
 import {
   axisScale,
@@ -119,6 +122,9 @@ const main = ref<HTMLElement | null>(null);
 const exporting = ref(false);
 const yScaleType = computed(() => (logScale.value ? "log" : "linear"));
 let stopTail: (() => void) | null = null;
+let stopRemotePoll: (() => void) | null = null;
+const remoteRuns = ref<RemoteRunSummary[] | null>(null);
+const selectedRemoteRun = ref<string | null>(null);
 
 // Model time or calendar time on the series charts, remembered per run.
 const timeAxis = reactive<TimeAxis>(defaultAxis());
@@ -241,11 +247,85 @@ async function reopen() {
 function clearRun() {
   reset();
   source.value = null;
+  selectedRemoteRun.value = null;
   if (fileInput.value) fileInput.value.value = "";
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("run")) {
+    url.searchParams.delete("run");
+    window.history.replaceState(null, "", url.toString());
+  }
   void clearRecent();
 }
 
+function setRunQueryParam(runId: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("run", runId);
+  window.history.replaceState(null, "", url.toString());
+}
+
+async function refreshRemoteRuns() {
+  const listed = await fetchRemoteRuns();
+  if (listed !== null) remoteRuns.value = listed;
+}
+
+function watchRemote(runId: string) {
+  reset();
+  source.value = runId;
+  selectedRemoteRun.value = runId;
+  live.value = true;
+  setRunQueryParam(runId);
+  stopTail = tailEventSource(
+    `/api/runs/${encodeURIComponent(runId)}/events`,
+    onLines,
+    (e) => {
+      error.value = e === null ? null : String(e);
+    },
+    () => {
+      live.value = false;
+      void refreshRemoteRuns();
+    },
+  );
+}
+
+const remoteRunOptions = computed(() =>
+  (remoteRuns.value ?? []).map((item) => {
+    const gens =
+      item.total_generations === null
+        ? `${item.completed_generations} gens`
+        : `${item.completed_generations}/${item.total_generations}`;
+    return {
+      value: item.id,
+      label: `${item.id} (${item.status}, ${gens})`,
+    };
+  }),
+);
+
+const remoteRunChoice = computed({
+  get: () => selectedRemoteRun.value ?? undefined,
+  set: (value: string | undefined) => {
+    if (value && value !== selectedRemoteRun.value) watchRemote(value);
+  },
+});
+
 onMounted(async () => {
+  const requestedRun = new URLSearchParams(window.location.search).get("run");
+  const listed = await fetchRemoteRuns();
+  if (listed !== null) {
+    remoteRuns.value = listed;
+    const timer = setInterval(() => void refreshRemoteRuns(), 15_000);
+    stopRemotePoll = () => clearInterval(timer);
+  }
+
+  if (requestedRun) {
+    watchRemote(requestedRun);
+    return;
+  }
+
+  if (listed && listed.length > 0 && !source.value) {
+    watchRemote(listed[0]!.id);
+    return;
+  }
+
   const recent = await loadRecent();
   // Something was opened while the lookup was pending.
   if (!recent || source.value) return;
@@ -302,7 +382,10 @@ async function exportAll() {
   }
 }
 
-onScopeDispose(() => stopTail?.());
+onScopeDispose(() => {
+  stopTail?.();
+  stopRemotePoll?.();
+});
 
 // Target data, priors, and projections each get a tab once the log has them.
 const tabs = computed(() => {
@@ -793,18 +876,29 @@ function trajectoryViewOf(
   name: string | null,
 ): TrajectoryView {
   const prefix = (g: Generation) => (prefixed ? `gen_${g.generation}_` : "");
-  const trajectories = gens.flatMap((g) =>
-    seriesValues(g.trajectories, name).map(({ trajectory, values }) => ({
+  const trajectories = gens.flatMap((g) => {
+    const runningWeight =
+      g.status === "running" && g.trajectories.length > 0
+        ? 1 / g.trajectories.length
+        : 0;
+    return seriesValues(g.trajectories, name).map(({ trajectory, values }) => ({
       name: `${prefix(g)}particle_${trajectory.particle}`,
-      weight: g.particles[trajectory.particle]?.weight ?? 0,
+      weight:
+        g.status === "running"
+          ? runningWeight
+          : (g.particles[trajectory.particle]?.weight ?? 0),
       values,
-    })),
-  );
+    }));
+  });
   return {
     label,
     name,
     observed: observedOf(name),
-    nParticles: gens.reduce((n, g) => n + g.particles.length, 0),
+    nParticles: gens.reduce(
+      (n, g) =>
+        n + (g.status === "running" ? g.liveAccepted : g.particles.length),
+      0,
+    ),
     trajectories,
     mean: weightedMeans(trajectories),
     rejected: gens.flatMap((g) =>
@@ -815,6 +909,25 @@ function trajectoryViewOf(
     ),
   };
 }
+
+const liveTrajectoryCharts = computed(() => {
+  const g = current.value;
+  if (!g || (g.trajectories.length === 0 && g.rejected.length === 0)) return [];
+  const label = `${generationLabel(g)} (in progress)`;
+  return seriesList.value.map(({ name, key }) => {
+    const view = trajectoryViewOf([g], label, false, name);
+    const frame = trajectoryFrame(view);
+    return {
+      key,
+      view,
+      series: placeSeries(calendar.value, trajectorySeries(view, frame)),
+      intervals: showRanges.value
+        ? placeIntervals(calendar.value, rangeIntervals(name))
+        : [],
+      ...trajectoryDownload(view),
+    };
+  });
+});
 
 // What the trajectories section draws: the shown generation, or every
 // completed generation together.
@@ -1683,13 +1796,36 @@ function fmt(x: number, digits = 3): string {
       <section class="side-section">
         <h3>Source</h3>
         <div class="source-buttons">
+          <template v-if="remoteRuns !== null">
+            <SelectBox
+              v-if="remoteRunOptions.length"
+              v-model="remoteRunChoice"
+              :options="remoteRunOptions"
+              label="Server runs"
+              data-testid="remote-runs"
+            />
+            <p v-else class="muted">No runs found on server yet.</p>
+            <div class="source-row">
+              <Button variant="secondary" @click="refreshRemoteRuns"
+                >Refresh</Button
+              >
+              <Button
+                v-if="source || reopenable"
+                variant="secondary"
+                @click="clearRun"
+                >Clear</Button
+              >
+            </div>
+          </template>
           <Button v-if="reopenable" data-testid="reopen" @click="reopen"
             >Reopen {{ reopenable.name }}</Button
           >
           <div class="source-row">
             <Button
               v-if="supportsFilePicker()"
-              :variant="reopenable ? 'secondary' : undefined"
+              :variant="
+                reopenable || remoteRuns !== null ? 'secondary' : undefined
+              "
               @click="openPicked"
               >Open run.jsonl</Button
             >
@@ -1705,7 +1841,7 @@ function fmt(x: number, digits = 3): string {
               />
             </label>
             <Button
-              v-if="source || reopenable"
+              v-if="remoteRuns === null && (source || reopenable)"
               variant="secondary"
               @click="clearRun"
               >Clear</Button
@@ -1919,6 +2055,40 @@ function fmt(x: number, digits = 3): string {
                   />
                 </template>
               </BarChart>
+            </div>
+          </div>
+          <div v-if="liveTrajectoryCharts.length" class="cells">
+            <div
+              v-for="chart in liveTrajectoryCharts"
+              :key="chart.key"
+              class="cell"
+            >
+              <LineChart
+                zoom
+                :series="chart.series"
+                :markers="chartMarkers"
+                :intervals="chart.intervals"
+                :interval-style="intervalStyle"
+                :height="240"
+                :x-label="xAxisLabel"
+                y-label="Value"
+                :y-scale-type="yScaleType"
+                :filename="chart.filename"
+                :data-export-name="chart.filename"
+                :title="chart.title"
+                :csv="chart.csv"
+                tooltip-trigger="hover"
+                data-trajectory-chart
+                @click="onLegendClick"
+                @mousemove="onLegendHover"
+              >
+                <template #tooltip="t">
+                  <ChartTip
+                    :heading="xHeading(t.index)"
+                    v-bind="trajectoryTipRows(chart.view, t.index)"
+                  />
+                </template>
+              </LineChart>
             </div>
           </div>
         </section>

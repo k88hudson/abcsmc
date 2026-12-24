@@ -120,3 +120,74 @@ export async function pickRunFile(): Promise<FileSystemFileHandle | null> {
     throw error;
   }
 }
+
+export interface RemoteRunSummary {
+  id: string;
+  status: string;
+  completed_generations: number;
+  total_generations: number | null;
+}
+
+// Queries an optional run-list endpoint when the viewer is served by a
+// tailing server. Returns null when served statically (no server API).
+export async function fetchRemoteRuns(
+  baseUrl = "",
+): Promise<RemoteRunSummary[] | null> {
+  try {
+    const response = await fetch(`${baseUrl}/api/runs`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return null;
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) return null;
+    const data = (await response.json()) as unknown;
+    return Array.isArray(data) ? (data as RemoteRunSummary[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Streams run.jsonl lines from a Server-Sent Events endpoint. Each `message`
+// event carries one JSONL line; a `done` event signals that the run finished
+// and closes the stream cleanly so the browser does not reconnect.
+export function tailEventSource(
+  url: string,
+  onLines: OnLines,
+  onError: (error: unknown | null) => void,
+  onDone?: () => void,
+): () => void {
+  const source = new EventSource(url);
+  let stopped = false;
+  let hadError = false;
+
+  source.onmessage = (event: MessageEvent<string>) => {
+    if (stopped) return;
+    if (hadError) {
+      hadError = false;
+      onError(null);
+    }
+    if (event.data) onLines([event.data]);
+  };
+
+  source.addEventListener("done", () => {
+    if (stopped) return;
+    stopped = true;
+    source.close();
+    if (hadError) {
+      hadError = false;
+      onError(null);
+    }
+    onDone?.();
+  });
+
+  source.onerror = () => {
+    if (stopped) return;
+    hadError = true;
+    onError(new Error("Lost connection to run stream; retrying..."));
+  };
+
+  return () => {
+    stopped = true;
+    source.close();
+  };
+}

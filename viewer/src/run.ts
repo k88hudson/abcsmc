@@ -176,6 +176,8 @@ export type RunEvent =
       accepted: number;
       attempts: number;
       batch: { params: number[]; distance: number }[];
+      trajectories?: LoggedTrajectory<{ particle: number }>[];
+      rejected?: LoggedTrajectory<{ distance: number }>[];
     }
   | {
       type: "generation_completed";
@@ -316,6 +318,8 @@ export function applyEvent(state: RunState, event: RunEvent): RunState {
       g.tolerance = event.tolerance;
       g.status = "running";
       // A resumed run starts the generation it was stopped in over.
+      g.trajectories = [];
+      g.rejected = [];
       g.live = [];
       g.liveAccepted = 0;
       g.liveAttempts = 0;
@@ -326,6 +330,9 @@ export function applyEvent(state: RunState, event: RunEvent): RunState {
       g.liveAccepted = event.accepted;
       g.liveAttempts = event.attempts;
       for (const accepted of event.batch) g.live.push(accepted);
+      for (const t of event.trajectories ?? [])
+        g.trajectories.push(seriesOf(t));
+      for (const r of event.rejected ?? []) g.rejected.push(seriesOf(r));
       break;
     }
     case "generation_completed": {
