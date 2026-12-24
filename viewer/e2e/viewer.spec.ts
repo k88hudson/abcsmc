@@ -115,6 +115,20 @@ test.describe("without file handles", () => {
     await expect(posteriors.locator("thead")).toContainText("90% CI");
     await expect(posteriors.locator("thead")).toContainText("50% CI");
     await expect(posteriors.locator("thead")).toContainText("(prior in grey)");
+    // Posterior values are blue, the prior under them grey.
+    await expect(posteriors.locator("tbody .value").first()).toHaveCSS(
+      "color",
+      "rgb(37, 99, 235)",
+    );
+    // The chart settings sit in the sidebar, which no longer lists the
+    // parameters.
+    const sidebar = page.locator(".side-section");
+    await expect(sidebar.getByLabel("Log scale")).toBeVisible();
+    await expect(sidebar.getByLabel("Annotations")).toBeVisible();
+    await expect(sidebar.getByTestId("time-axis")).toBeVisible();
+    await expect(sidebar.getByText("Parameters", { exact: true })).toHaveCount(
+      0,
+    );
     await expect(posteriors.locator("tbody tr").first()).toContainText(" – ");
     // The priors are on their own tab, not repeated here.
     await expect(posteriors).not.toContainText("Exponential");
@@ -185,9 +199,9 @@ test.describe("without file handles", () => {
     const trajectories = page.getByTestId("trajectories");
     await expect(trajectories.locator(".line-chart-wrapper")).toHaveCount(2);
     await expect(trajectories.locator(".line-chart-marker")).toHaveCount(4);
-    await expect(trajectories.locator('svg[role="img"]').first()).toContainText(
-      "Last fitted day",
-    );
+    await expect(
+      trajectories.locator(".line-chart-wrapper").first(),
+    ).toContainText("Last fitted day");
 
     await page.getByRole("tab", { name: "Target data" }).click();
     await expect(
@@ -256,16 +270,14 @@ test.describe("without file handles", () => {
     await expect(whiskers(charts.nth(1))).toHaveCount(0);
 
     // The legend item hides them, on every chart that has them.
-    const item = trajectories
-      .locator("svg text")
-      .getByText("Target range", { exact: true });
+    const item = trajectories.getByRole("button", {
+      name: "Target range",
+      exact: true,
+    });
     await expect(item).toHaveCount(2);
     await item.first().click();
     await expect(whiskers(trajectories)).toHaveCount(0);
-    await expect(item.first()).toHaveCSS(
-      "text-decoration-line",
-      "line-through",
-    );
+    await expect(item.first()).toHaveAttribute("aria-pressed", "false");
     await item.last().click();
     await expect(whiskers(trajectories)).toHaveCount(42);
 
@@ -360,36 +372,54 @@ test.describe("without file handles", () => {
     await expect(page.getByTestId("status")).toHaveText("Finished");
 
     // One chart per series, both following the same legend: a click on
-    // either hides the item on both, 20 lines each.
+    // either hides the item on both. An item is 20 lines and its legend key
+    // on each chart.
     const section = page.getByTestId("trajectories");
     await expect(section).toContainText("20 rejected simulations");
     await expect(section.locator(".line-chart-wrapper")).toHaveCount(2);
     const lines = section.locator("svg path[stroke]");
     const all = await lines.count();
+    const perItem = 2 * 21;
     const texts = () => section.locator("svg text").allTextContents();
     const before = await texts();
     const items = (label: string) =>
-      section.locator("svg text").getByText(label, { exact: true });
+      section.getByRole("button", { name: label, exact: true });
     const item = (label: string) => items(label).first();
+    // The legend's own text, which exported images carry.
+    const labels = (label: string) =>
+      section.locator("svg text").getByText(label, { exact: true });
 
     // Rejected starts off, struck through on every chart.
-    for (const i of [0, 1])
-      await expect(items("Rejected").nth(i)).toHaveCSS(
+    for (const i of [0, 1]) {
+      await expect(items("Rejected").nth(i)).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      await expect(labels("Rejected").nth(i)).toHaveCSS(
         "text-decoration-line",
         "line-through",
       );
+    }
     await item("Rejected").click();
-    await expect(lines).toHaveCount(all + 40);
+    await expect(lines).toHaveCount(all + perItem);
     await items("Accepted").nth(1).click();
     await expect(lines).toHaveCount(all);
 
     // Hidden items stay in the legend, struck through, on every chart.
     for (const i of [0, 1]) {
-      await expect(items("Accepted").nth(i)).toHaveCSS(
+      await expect(items("Accepted").nth(i)).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      await expect(labels("Accepted").nth(i)).toHaveCSS(
         "text-decoration-line",
         "line-through",
       );
-      await expect(items("Rejected").nth(i)).toHaveCSS(
+      await expect(items("Rejected").nth(i)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      await expect(labels("Rejected").nth(i)).toHaveCSS(
         "text-decoration-line",
         "none",
       );
@@ -397,15 +427,12 @@ test.describe("without file handles", () => {
 
     // The axes fit what is left, the observed series.
     await item("Rejected").click();
-    await expect(lines).toHaveCount(all - 40);
+    await expect(lines).toHaveCount(all - perItem);
     expect(await texts()).not.toEqual(before);
 
     // With everything off the legend is still there to turn it back on.
     await item("Observed").click();
-    await expect(item("Observed")).toHaveCSS(
-      "text-decoration-line",
-      "line-through",
-    );
+    await expect(item("Observed")).toHaveAttribute("aria-pressed", "false");
     for (const label of ["Observed", "Accepted"]) await item(label).click();
     await expect(lines).toHaveCount(all);
     expect(await texts()).toEqual(before);
@@ -422,30 +449,27 @@ test.describe("without file handles", () => {
     await section.getByLabel("Chart options").first().click();
     await page.getByRole("menuitem", { name: "Fullscreen" }).click();
 
-    // The expanded chart is moved out of the section, to the body; the
-    // other series' chart stays.
+    // The expanded chart is a modal dialog over the page.
     const expanded = page.locator(".line-chart-wrapper.is-fullscreen");
     await expect(expanded).toBeVisible();
-    await expect(section.locator(".line-chart-wrapper")).toHaveCount(1);
     const lines = expanded.locator("svg path[stroke]");
     const all = await lines.count();
-    const rejected = expanded
-      .locator("svg text")
-      .getByText("Rejected", { exact: true });
+    const rejected = expanded.getByRole("button", {
+      name: "Rejected",
+      exact: true,
+    });
 
-    await expect(rejected).toHaveCSS("text-decoration-line", "line-through");
+    // 20 lines and the item's legend key.
+    await expect(rejected).toHaveAttribute("aria-pressed", "false");
     await rejected.click();
-    await expect(lines).toHaveCount(all + 20);
-    await expect(rejected).toHaveCSS("text-decoration-line", "none");
+    await expect(lines).toHaveCount(all + 21);
+    await expect(rejected).toHaveAttribute("aria-pressed", "true");
 
-    await expanded.getByLabel("Collapse").click();
+    await page.keyboard.press("Escape");
     await expect(expanded).toHaveCount(0);
     await expect(
-      section
-        .locator("svg text")
-        .getByText("Rejected", { exact: true })
-        .first(),
-    ).toHaveCSS("text-decoration-line", "none");
+      section.getByRole("button", { name: "Rejected", exact: true }).first(),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   test("the view switches between trajectories and credible intervals", async ({
@@ -456,6 +480,10 @@ test.describe("without file handles", () => {
     await expect(page.getByTestId("status")).toHaveText("Finished");
 
     const section = page.getByTestId("trajectories");
+    // Only the trajectories charts have a legend that toggles.
+    const legendToggles = section.getByRole("group", {
+      name: "Show or hide series",
+    });
     const view = section.getByRole("group", { name: "View" });
     await view.getByRole("button", { name: "Credible intervals" }).click();
     // One chart per series.
@@ -470,7 +498,7 @@ test.describe("without file handles", () => {
     await expect(
       intervals.locator("svg text").getByText("Mean", { exact: true }),
     ).toHaveCount(2);
-    await expect(section.locator("[data-trajectory-chart]")).toHaveCount(0);
+    await expect(legendToggles).toHaveCount(0);
     await expect(section.getByText("Facet by generation")).toHaveCount(0);
 
     // Every generation gets its own chart per series; they are never pooled.
@@ -482,7 +510,7 @@ test.describe("without file handles", () => {
     ).toContainText("Symptomatic incidence credible intervals: Prior");
 
     await view.getByRole("button", { name: "Trajectories" }).click();
-    await expect(section.locator("[data-trajectory-chart]")).toHaveCount(2);
+    await expect(legendToggles).toHaveCount(2);
     await expect(intervals).toHaveCount(0);
   });
 
@@ -744,6 +772,38 @@ test.describe("without file handles", () => {
     const projected = await hover("projections", 0.6);
     await expect(projected).toContainText("Median");
     await expect(projected).not.toContainText("Observed");
+  });
+
+  test("the trajectories tooltip stops at every index, whatever is showing", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByLabel("Load run.jsonl").setInputFiles(fixture);
+    await expect(page.getByTestId("status")).toHaveText("Finished");
+
+    const section = page.getByTestId("trajectories");
+    const chart = section.locator(".line-chart-wrapper").first();
+    const tip = chart.locator(".chart-tip");
+    const hover = async () => {
+      await chart.scrollIntoViewIfNeeded();
+      const box = (await chart.boundingBox())!;
+      await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+      await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+    };
+
+    // Past the 42 fitted days there is no observed point, only trajectories.
+    await hover();
+    await expect(tip).toContainText(/Index [78]\d/);
+    await expect(tip).toContainText("Accepted median");
+    await expect(tip).not.toContainText("Observed");
+
+    await section
+      .getByRole("button", { name: "Observed", exact: true })
+      .first()
+      .click();
+    await hover();
+    await expect(tip).toContainText(/Index [78]\d/);
+    await expect(tip).toContainText("Accepted median");
   });
 
   test("calendar time draws the series charts on dates from a start date", async ({

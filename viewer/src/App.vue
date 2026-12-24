@@ -1051,23 +1051,24 @@ function trajectorySeries(g: TrajectoryView, frame: Frame) {
     showInTooltip?: boolean;
   }[] = [];
   if (frame) {
-    // The chart reads the hovered index off its first series, so the first
-    // one has every index: the key series below have only their two ends.
+    // The tooltip stops at the x values of the series that take part in it,
+    // so one with no values of its own has every index: the hovered index
+    // is then the model index whatever else is showing.
     series.push({
       x: Array.from({ length: frame.xMax + 1 }, (_, i) => i),
-      data: new Array<number>(frame.xMax + 1).fill(frame.yMin),
+      data: new Array<number>(frame.xMax + 1).fill(NaN),
       color: "transparent",
       strokeWidth: 0,
       dots: false,
-      showInTooltip: false,
     });
     // One zero-width series per legend item: it puts the item in the chart's
-    // legend (so exports carry it) whether or not its lines are drawn.
+    // legend whether or not its lines are drawn. The chart leaves a hidden
+    // item's series out of the axes, so they fit what is showing.
     for (const item of trajectoryLegend.value) {
       series.push({
         x: [0, frame.xMax],
         data: [frame.yMin, frame.yMax],
-        color: item.shown.value ? item.color : palette.value.legendOff,
+        color: item.color,
         strokeWidth: 0,
         dots: false,
         legend: item.label,
@@ -1168,62 +1169,18 @@ function solid(color: string): string {
   return color.replace(/rgba\(([^)]*),[^,)]*\)/, "rgb($1)");
 }
 
-// The charts' legend is plain svg, so clicks are matched to its labels by
-// position: the label text plus the swatch to its left. The listeners sit on
-// each chart's own wrapper, which is what moves to the document body when a
-// chart is expanded, so the legend works there too.
-const trajectoryChart = ref<HTMLElement | null>(null);
-
-function legendLabels(root: ParentNode): SVGTextElement[] {
-  const labels = new Set(trajectoryLegend.value.map((item) => item.label));
-  return [...root.querySelectorAll<SVGTextElement>("svg text")].filter((text) =>
-    labels.has(text.textContent?.trim() ?? ""),
-  );
-}
-
-function legendItemAt(event: MouseEvent) {
-  for (const text of legendLabels(event.currentTarget as HTMLElement)) {
-    const box = text.getBoundingClientRect();
-    if (
-      event.clientX >= box.left - 22 &&
-      event.clientX <= box.right + 4 &&
-      event.clientY >= box.top - 4 &&
-      event.clientY <= box.bottom + 4
-    ) {
-      const label = text.textContent!.trim();
-      return trajectoryLegend.value.find((item) => item.label === label);
-    }
-  }
-  return undefined;
-}
-
-function onLegendClick(event: MouseEvent) {
-  const item = legendItemAt(event);
-  if (item) item.shown.value = !item.shown.value;
-}
-
-function onLegendHover(event: MouseEvent) {
-  (event.currentTarget as HTMLElement).style.cursor = legendItemAt(event)
-    ? "pointer"
-    : "";
-}
-
-// Strike through the labels of hidden items. Set on the elements so exported
-// images show it too.
-watch(
-  [trajectoryGroups, trajectoryChart],
-  () => {
-    for (const chart of document.querySelectorAll("[data-trajectory-chart]"))
-      for (const text of legendLabels(chart)) {
-        const label = text.textContent!.trim();
-        const item = trajectoryLegend.value.find((i) => i.label === label);
-        const off = item ? !item.shown.value : false;
-        text.style.textDecoration = off ? "line-through" : "";
-        text.style.opacity = off ? "0.55" : "";
-      }
-  },
-  { flush: "post" },
+// The legend items that are turned off, as the charts' `hidden-series`: one
+// list for every trajectories chart, so they follow each other.
+const hiddenLegend = computed(() =>
+  trajectoryLegend.value
+    .filter((item) => !item.shown.value)
+    .map((item) => item.label),
 );
+
+function setHiddenLegend(hidden: string[]) {
+  for (const item of trajectoryLegend.value)
+    item.shown.value = !hidden.includes(item.label);
+}
 
 function trajectoryDownload(g: TrajectoryView) {
   const observed = showObserved.value ? g.observed : null;
@@ -1431,41 +1388,14 @@ const correlationPanels = computed(() => {
   });
 });
 
-// Draws every chart title line after the first smaller and at normal weight.
-// The chart styles the whole title alike, and both exports keep attributes
-// but not page CSS, so attributes are set on the lines as they change.
-const SUBTITLE = { "font-weight": "normal", "font-size": "12" };
-const titleObservers = new WeakMap<HTMLElement, MutationObserver>();
-function plainTitleLines(el: HTMLElement) {
-  for (const text of el.querySelectorAll("svg text")) {
-    const lines = text.querySelectorAll(":scope > tspan");
-    lines.forEach((line, i) => {
-      if (i === 0) return;
-      for (const [attr, value] of Object.entries(SUBTITLE))
-        if (line.getAttribute(attr) !== value) line.setAttribute(attr, value);
-    });
-  }
-}
-const vPlainSubtitle = {
-  mounted(el: HTMLElement) {
-    plainTitleLines(el);
-    const observer = new MutationObserver(() => plainTitleLines(el));
-    observer.observe(el, { childList: true, subtree: true });
-    titleObservers.set(el, observer);
-  },
-  unmounted(el: HTMLElement) {
-    titleObservers.get(el)?.disconnect();
-  },
-};
-
-// A generation's summary of one parameter, as two title lines.
+// A generation's summary of one parameter, as two subtitle lines.
 function posteriorLines(g: Generation, i: number): string {
   const s = weightedSummary(
     g.particles.map((p) => p.params[i]!),
     g.particles.map((p) => p.weight),
   );
   return (
-    `\nmedian ${fmt(s.median)}, mean ${fmt(s.mean)}, SD ${fmt(s.sd)}` +
+    `median ${fmt(s.median)}, mean ${fmt(s.mean)}, SD ${fmt(s.sd)}` +
     `\n90% ${fmt(s.q05)} – ${fmt(s.q95)}, 50% ${fmt(s.q25)} – ${fmt(s.q75)}`
   );
 }
@@ -1622,10 +1552,10 @@ const cells = computed(() => {
           kde:
             param.kind === "real" ? kdeOverlay(i, g.particles, weights) : null,
           title:
-            (g === prior
+            g === prior
               ? `${param.name}: prior${param.prior ? ` ${priorLabel(param.prior)}` : ""}`
-              : `${param.name}: prior and ${generationLabel(g)} posterior`) +
-            posteriorLines(g, i),
+              : `${param.name}: prior and ${generationLabel(g)} posterior`,
+          subtitle: posteriorLines(g, i),
           filename: fileStem(run.id, generationLabel(g), param.name),
           csv: () =>
             columnsToCsv([
@@ -1782,7 +1712,7 @@ function fmt(x: number, digits = 3): string {
 </script>
 
 <template>
-  <SidebarLayout v-model:tab="tab" :tabs="tabs">
+  <SidebarLayout v-model:tab="tab" :tabs="tabs" :max-width="1400">
     <template #topbar>
       <Button
         v-if="completed.length"
@@ -1852,6 +1782,31 @@ function fmt(x: number, digits = 3): string {
       </section>
 
       <section class="side-section">
+        <h3>Charts</h3>
+        <div class="chart-toggles">
+          <Toggle v-model="logScale" label="Log scale" />
+          <Toggle v-model="showAnnotations" label="Annotations" />
+        </div>
+        <div class="time-axis" data-testid="time-axis">
+          <ToggleGroup
+            v-model="timeAxis.mode"
+            :options="TIME_MODES"
+            label="X axis"
+            hide-label
+            required
+          />
+          <div v-if="timeAxis.mode === 'calendar'" class="time-axis__fields">
+            <DatePicker
+              v-model="timeAxis.start"
+              label="Start date"
+              hint="The date of index 0"
+            />
+            <SelectBox v-model="stepChoice" :options="STEPS" label="Step" />
+          </div>
+        </div>
+      </section>
+
+      <section class="side-section">
         <h3>Run</h3>
         <dl class="facts">
           <dt v-if="source">File</dt>
@@ -1874,10 +1829,6 @@ function fmt(x: number, digits = 3): string {
             <dd>{{ run.nGenerations }}</dd>
             <dt v-if="run.quantiles">Quantiles</dt>
             <dd v-if="run.quantiles">{{ run.quantiles.join(", ") }}</dd>
-            <dt>Parameters</dt>
-            <dd>
-              {{ run.params.map((p) => `${p.name} (${p.kind})`).join(", ") }}
-            </dd>
           </template>
         </dl>
       </section>
@@ -1969,28 +1920,6 @@ function fmt(x: number, digits = 3): string {
       <p v-if="run.description" class="description" data-testid="description">
         {{ run.description }}
       </p>
-      <div class="chart-toggles">
-        <Toggle v-model="logScale" label="Log scale" />
-        <Toggle v-model="showAnnotations" label="Annotations" />
-      </div>
-      <div class="time-axis" data-testid="time-axis">
-        <ToggleGroup
-          v-model="timeAxis.mode"
-          :options="TIME_MODES"
-          label="X axis"
-          hide-label
-        />
-        <template v-if="timeAxis.mode === 'calendar'">
-          <DatePicker
-            v-model="timeAxis.start"
-            label="Start date"
-            hint="The date of index 0"
-            class="start-date"
-          />
-          <SelectBox v-model="stepChoice" :options="STEPS" label="Step" />
-        </template>
-      </div>
-
       <div
         class="tab-panel"
         :class="{ parked: activeTab !== 'calibration' }"
@@ -2078,9 +2007,9 @@ function fmt(x: number, digits = 3): string {
                 :title="chart.title"
                 :csv="chart.csv"
                 tooltip-trigger="hover"
-                data-trajectory-chart
-                @click="onLegendClick"
-                @mousemove="onLegendHover"
+                legend-toggle
+                :hidden-series="hiddenLegend"
+                @update:hidden-series="setHiddenLegend"
               >
                 <template #tooltip="t">
                   <ChartTip
@@ -2105,6 +2034,7 @@ function fmt(x: number, digits = 3): string {
             :columns="summaryTable.columns"
             :rows="summaryTable.rows"
             :reference="summaryTable.reference"
+            :color="palette.posterior"
           />
         </section>
 
@@ -2122,6 +2052,7 @@ function fmt(x: number, digits = 3): string {
               :options="TRAJECTORY_MODES"
               label="View"
               hide-label
+              required
             />
             <SelectBox
               v-model="generationChoice"
@@ -2181,7 +2112,7 @@ function fmt(x: number, digits = 3): string {
               </div>
             </div>
           </div>
-          <div v-else ref="trajectoryChart" class="cells">
+          <div v-else class="cells">
             <div
               v-for="group in trajectoryGroups"
               :key="group.key"
@@ -2203,9 +2134,9 @@ function fmt(x: number, digits = 3): string {
                   :title="chart.title"
                   :csv="chart.csv"
                   tooltip-trigger="hover"
-                  data-trajectory-chart
-                  @click="onLegendClick"
-                  @mousemove="onLegendHover"
+                  legend-toggle
+                  :hidden-series="hiddenLegend"
+                  @update:hidden-series="setHiddenLegend"
                 >
                   <template #tooltip="t">
                     <ChartTip
@@ -2306,12 +2237,7 @@ function fmt(x: number, digits = 3): string {
                 </small>
               </h4>
               <div class="grid" :style="{ '--cols': Math.min(paramCount, 3) }">
-                <div
-                  v-for="p in cell.params"
-                  :key="p.name"
-                  v-plain-subtitle
-                  class="cell"
-                >
+                <div v-for="p in cell.params" :key="p.name" class="cell">
                   <BarChart
                     zoom
                     :categories="p.categories"
@@ -2347,6 +2273,7 @@ function fmt(x: number, digits = 3): string {
                     :filename="p.filename"
                     :data-export-name="p.filename"
                     :title="p.title"
+                    :subtitle="p.subtitle"
                     :csv="p.csv"
                     tooltip-trigger="hover"
                   >
@@ -2392,6 +2319,7 @@ function fmt(x: number, digits = 3): string {
               v-model="correlationView"
               :options="CORRELATION_VIEWS"
               label="View"
+              required
             />
             <SelectBox
               v-model="correlationParam"
@@ -2546,13 +2474,6 @@ function fmt(x: number, digits = 3): string {
   </SidebarLayout>
 </template>
 
-<style>
-/* Non-scoped override of cfasim-ui's SidebarLayout: wider content. */
-.MainContent {
-  max-width: 1400px !important;
-}
-</style>
-
 <style scoped>
 .main {
   min-height: 80svh;
@@ -2564,18 +2485,6 @@ function fmt(x: number, digits = 3): string {
   height: 0;
   overflow: hidden;
   visibility: hidden;
-}
-/* cfasim-ui's table sizes to its content, so without a cap it is clipped
-   on a narrow screen instead of scrolling inside its wrapper. */
-:deep(.TableOuter) {
-  max-width: 100%;
-}
-/* The main scroll pane is not positioned in cfasim-ui, so an absolutely
-   positioned descendant (a SelectBox's visually hidden label) is contained
-   by the whole layout instead, escapes the pane's clipping, and stretches
-   the page: the whole layout then scrolls off the top of the window. */
-:deep(.MainScroll) {
-  position: relative;
 }
 .target-table {
   margin-top: 1rem;
@@ -2637,20 +2546,22 @@ h4 small {
   flex-wrap: wrap;
   gap: 0.25rem 1.25rem;
   font-size: 0.85rem;
-  margin-bottom: 1rem;
+  margin-bottom: 0.75rem;
 }
-
 .time-axis {
   display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 0.5rem 1rem;
+  flex-direction: column;
+  gap: 0.5rem;
   font-size: 0.85rem;
-  margin-bottom: 1rem;
 }
-
-.time-axis .start-date {
-  width: 12rem;
+.time-axis__fields {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.time-axis__fields > * {
+  flex: 1 1 0;
+  min-width: 0;
 }
 .side-section {
   margin-bottom: 1.25rem;

@@ -10,6 +10,8 @@ defineProps<{
   columns: string[];
   rows: PosteriorRow[];
   reference: string;
+  // The posterior values' colour; the reference under them stays grey.
+  color: string;
 }>();
 </script>
 
@@ -30,7 +32,7 @@ defineProps<{
         <tr v-for="row in rows" :key="row.parameter">
           <td>{{ row.parameter }}</td>
           <td v-for="(cell, i) in row.cells" :key="i" class="num">
-            {{ cell.value }}
+            <span class="value" :style="{ color }">{{ cell.value }}</span>
             <span class="ref">{{ cell.reference }}</span>
           </td>
         </tr>
