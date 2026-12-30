@@ -61,8 +61,13 @@ run_serial = ["vue-tsc -b", "vite build"]
 depends = ["ui.setup"]
 run = "vitest run"
 
-[taskgroup.ui.e2e]
+# Playwright's browser binaries are not installed by `pnpm install`.
+[taskgroup.ui.browsers]
 depends = ["ui.setup"]
+run = "playwright install chromium"
+
+[taskgroup.ui.e2e]
+depends = ["ui.browsers"]
 run = "playwright test"
 
 [taskgroup.ui.lint]
@@ -90,7 +95,7 @@ depends = ["docs.setup"]
 run = "vitepress build"
 
 [taskgroup.docs.preview]
-depends = ["docs.setup"]
+depends = ["docs.build"]
 run = "vitepress preview"
 
 [taskgroup.docs.lint]
